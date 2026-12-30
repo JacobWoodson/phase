@@ -199,6 +199,11 @@ fn reject_reason(ctx: &PolicyContext<'_>) -> Option<PolicyReason> {
         {
             Some(PolicyReason::new("graveyard_exile_finds_nothing"))
         }
+        GameAction::ActivateAbility { source_id, .. }
+            if give_control_changes_no_controller(ctx, *source_id) =>
+        {
+            Some(PolicyReason::new("give_control_changes_no_controller"))
+        }
         GameAction::ActivateAbility { .. } => harmful_activation_reaches_only_own_board(ctx),
         GameAction::DecideOptionalEffect { accept: true }
             if optional_effect_life_cost_is_lethal(ctx) =>
@@ -215,6 +220,31 @@ fn reject_reason(ctx: &PolicyContext<'_>) -> Option<PolicyReason> {
         }
         _ => None,
     }
+}
+
+/// CR 611.2c + CR 110.2: An activation whose sole effect is `GiveControl`,
+/// when every legal object target is already controlled by every legal
+/// recipient player (e.g. two-player Crown of Doom controlled by a non-owner),
+/// changes no permanent's controller and only spends its cost.
+fn give_control_changes_no_controller(ctx: &PolicyContext<'_>, source_id: ObjectId) -> bool {
+    let effects = ctx.effects();
+    let [Effect::GiveControl { target, recipient }] = effects.as_slice() else {
+        return false;
+    };
+    let objects = find_legal_targets(ctx.state, target, ctx.ai_player, source_id);
+    let recipients = find_legal_targets(ctx.state, recipient, ctx.ai_player, source_id);
+    if objects.is_empty() || recipients.is_empty() {
+        return false;
+    }
+    objects.iter().all(|obj_ref| match obj_ref {
+        TargetRef::Object(obj_id) => ctx.state.objects.get(obj_id).is_some_and(|obj| {
+            recipients.iter().all(|player_ref| match player_ref {
+                TargetRef::Player(player_id) => obj.controller == *player_id,
+                TargetRef::Object(_) => false,
+            })
+        }),
+        TargetRef::Player(_) => false,
+    }) && !sacrifice_fires_extra_trigger(ctx.state, ctx.ai_player, &[source_id], &[])
 }
 
 /// An activation that only exiles a player's graveyard (Tormod's Crypt), when no opponent

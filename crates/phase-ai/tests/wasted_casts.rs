@@ -1261,3 +1261,58 @@ fn burn_that_also_hits_the_player_for_the_win_is_cast() {
     let cast = turns_that_use(row, &state, spell);
     assert!(cast.iter().all(|&n| n > 0), "{cast:?}");
 }
+
+/// Issue #1142: in a two-player game, P0 (the AI) controls a Crown of Doom owned by P1.
+/// The ability excludes Crown's owner, so P0 is the only legal target — spending {2}
+/// changes nothing. The engine must offer the activation (reach guard), and the AI must
+/// never activate it across Medium, Hard, and VeryHard.
+#[test]
+fn crown_of_doom_controlled_by_ai_is_not_activated_in_two_player() {
+    let db = CardDatabase::from_integration_fixture_cached().expect("integration card fixture");
+    let mut scenario = board(&[ManaColor::Green, ManaColor::Green]);
+    let crown = scenario.add_real_card(P0, "Crown of Doom", Zone::Battlefield, &db);
+    let mut runner = scenario.build();
+    runner.state_mut().objects.get_mut(&crown).unwrap().owner = P1;
+    let state = runner.state().clone();
+
+    let scores = score_candidates(&state, P0, &config(AiDifficulty::VeryEasy));
+    assert!(
+        scores.iter().any(|(action, _)| uses(action, crown)),
+        "reach guard: engine offers Crown activation, got {scores:?}"
+    );
+    assert!(
+        verdict(&state, crown).is_none(),
+        "no-op Crown activation must be rejected by policy, got {scores:?}"
+    );
+
+    let row = "Crown of Doom owned by P1, controlled by P0, 2 mana available";
+    let used = turns_that_use(row, &state, crown);
+    assert!(
+        used.iter().all(|&n| n == 0),
+        "AI must not spend mana on Crown of Doom when it is the only legal target: {used:?}"
+    );
+}
+
+/// Negative guard for #1142: in a three-player game, even when P0 controls a Crown
+/// owned by P1, P2 is a legal recipient with a different controller — so the no-op
+/// veto must NOT reject the activation.
+#[test]
+fn crown_of_doom_controlled_by_ai_is_not_vetoed_in_three_player() {
+    let db = CardDatabase::from_integration_fixture_cached().expect("integration card fixture");
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Forest"; 30]);
+    scenario.with_library_top(P1, &["Forest"; 30]);
+    scenario.with_library_top(P2, &["Forest"; 30]);
+    scenario.add_basic_land(P0, ManaColor::Green);
+    scenario.add_basic_land(P0, ManaColor::Green);
+    let crown = scenario.add_real_card(P0, "Crown of Doom", Zone::Battlefield, &db);
+    let mut runner = scenario.build();
+    runner.state_mut().objects.get_mut(&crown).unwrap().owner = P1;
+    let state = runner.state().clone();
+
+    assert!(
+        verdict(&state, crown).is_some(),
+        "in 3-player game, P2 is a different legal recipient so the veto must not fire"
+    );
+}
